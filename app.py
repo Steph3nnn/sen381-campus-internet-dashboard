@@ -1,16 +1,70 @@
 
 import os
+import io
+import requests
 import pandas as pd
 import plotly.express as px
-from dash import Dash, dcc, html, Input, Output
 
-DATA_PATH = os.path.join(
-    os.path.dirname(__file__),
-    "private_data",
-    "cleaned_dataset.csv"
-)
+from dotenv import load_dotenv
+from dash import Dash, html, dcc, Input, Output
 
-df = pd.read_csv(DATA_PATH)
+
+# =====================================================
+# 1. LOAD ENVIRONMENT VARIABLES
+# =====================================================
+
+load_dotenv()
+
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY")
+
+BUCKET_NAME = "campus-internet-data"
+FILE_NAME = "cleaned_dataset.csv"
+
+
+# =====================================================
+# 2. FETCH DATASET FROM SUPABASE STORAGE
+# =====================================================
+
+def load_dataset():
+
+    if not SUPABASE_URL or not SUPABASE_SECRET_KEY:
+        raise ValueError(
+            "Missing Supabase credentials. "
+            "Check your environment variables."
+        )
+
+    file_url = (
+        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/"
+        f"{BUCKET_NAME}/{FILE_NAME}"
+    )
+
+    headers = {
+        "Authorization": f"Bearer {SUPABASE_SECRET_KEY}",
+        "apikey": SUPABASE_SECRET_KEY
+    }
+
+    response = requests.get(
+        file_url,
+        headers=headers,
+        timeout=30
+    )
+
+    response.raise_for_status()
+
+    dataset = pd.read_csv(
+        io.BytesIO(response.content)
+    )
+
+    return dataset
+
+
+df = load_dataset()
+
+
+# =====================================================
+# 3. DATA PREPARATION
+# =====================================================
 
 required_columns = [
     "Date",
@@ -24,10 +78,16 @@ required_columns = [
     "Jitter_ms"
 ]
 
-missing_columns = [col for col in required_columns if col not in df.columns]
+missing_columns = [
+    column for column in required_columns
+    if column not in df.columns
+]
 
 if missing_columns:
-    raise ValueError(f"Missing columns in dataset: {missing_columns}")
+    raise ValueError(
+        f"Dataset is missing required columns: {missing_columns}"
+    )
+
 
 numeric_columns = [
     "Download_Speed_Mbps",
@@ -37,360 +97,640 @@ numeric_columns = [
     "Jitter_ms"
 ]
 
-for col in numeric_columns:
-    df[col] = pd.to_numeric(df[col], errors="coerce")
+for column in numeric_columns:
+    df[column] = pd.to_numeric(
+        df[column],
+        errors="coerce"
+    )
 
-df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
+df["Date"] = pd.to_datetime(
+    df["Date"],
+    errors="coerce"
+)
 
-df = df.dropna(subset=[
-    "Period",
-    "Location",
-    "Network",
-    "Download_Speed_Mbps"
-])
+df = df.dropna(
+    subset=[
+        "Period",
+        "Location",
+        "Network",
+        "Download_Speed_Mbps"
+    ]
+).copy()
 
-locations = ["All"] + sorted(df["Location"].dropna().unique().tolist())
-networks = ["All"] + sorted(df["Network"].dropna().unique().tolist())
-periods = ["All"] + sorted(df["Period"].dropna().unique().tolist())
+df["Period"] = df["Period"].astype(str)
+df["Location"] = df["Location"].astype(str)
+df["Network"] = df["Network"].astype(str)
+
+
+# =====================================================
+# 4. INITIALIZE DASH APPLICATION
+# =====================================================
 
 app = Dash(__name__)
-app.title = "Campus Internet Quality Dashboard"
+
+app.title = "Veritas Campus Internet Quality Dashboard"
+
+server = app.server
+
+
+# =====================================================
+# 5. DROPDOWN OPTIONS
+# =====================================================
+
+location_options = [
+    {"label": "All Locations", "value": "All"}
+] + [
+    {"label": location, "value": location}
+    for location in sorted(df["Location"].unique())
+]
+
+network_options = [
+    {"label": "All Networks", "value": "All"}
+] + [
+    {"label": network, "value": network}
+    for network in sorted(df["Network"].unique())
+]
+
+period_options = [
+    {"label": "All Periods", "value": "All"}
+] + [
+    {"label": period, "value": period}
+    for period in sorted(df["Period"].unique())
+]
+
+
+# =====================================================
+# 6. DASHBOARD STYLING
+# =====================================================
 
 COLORS = {
-    "background": "#F4F7FB",
-    "card": "#FFFFFF",
-    "primary": "#173B67",
-    "accent": "#168AAD",
-    "text": "#263445"
+    "background": "#f4f6f9",
+    "card": "#ffffff",
+    "primary": "#1e3a8a",
+    "secondary": "#64748b",
+    "text": "#1f2937",
+    "border": "#e5e7eb"
 }
 
-def card(title, component_id):
-    return html.Div([
-        html.P(title, style={
-            "color": "#667085",
-            "fontSize": "14px",
-            "marginBottom": "8px"
-        }),
-        html.H2(id=component_id, style={
-            "color": COLORS["primary"],
-            "fontSize": "27px",
-            "margin": "0"
-        })
-    ], style={
-        "backgroundColor": COLORS["card"],
-        "padding": "22px",
-        "borderRadius": "12px",
-        "boxShadow": "0 2px 8px rgba(0,0,0,0.06)",
-        "flex": "1",
-        "minWidth": "180px"
-    })
 
-def chart_card(title, chart_id):
-    return html.Div([
-        html.H3(title, style={
-            "color": COLORS["primary"],
-            "fontSize": "17px"
-        }),
-        dcc.Graph(id=chart_id)
-    ], style={
-        "backgroundColor": COLORS["card"],
-        "padding": "18px",
-        "borderRadius": "12px",
-        "boxShadow": "0 2px 8px rgba(0,0,0,0.06)",
-        "flex": "1",
-        "minWidth": "350px"
-    })
-
-app.layout = html.Div([
-    html.Div([
-        html.H1("Campus Internet Quality Dashboard", style={
-            "marginBottom": "8px",
-            "fontSize": "30px"
-        }),
-        html.P(
-            "An analysis of mobile network and campus internet performance "
-            "at Veritas University.",
-            style={"fontSize": "15px", "color": "#DCE8F5"}
-        ),
-        html.P("GROUP 5 | SEN 381", style={
-            "fontSize": "12px",
-            "letterSpacing": "2px",
-            "fontWeight": "bold"
-        })
-    ], style={
-        "backgroundColor": COLORS["primary"],
-        "color": "white",
-        "padding": "30px",
-        "borderRadius": "12px",
-        "marginBottom": "25px"
-    }),
-
-    html.Div([
-        html.Div([
-            html.Label("Campus location"),
-            dcc.Dropdown(
-                id="location-filter",
-                options=[{"label": x, "value": x} for x in locations],
-                value="All",
-                clearable=False
-            )
-        ], style={"flex": "1", "minWidth": "200px"}),
-
-        html.Div([
-            html.Label("Network"),
-            dcc.Dropdown(
-                id="network-filter",
-                options=[{"label": x, "value": x} for x in networks],
-                value="All",
-                clearable=False
-            )
-        ], style={"flex": "1", "minWidth": "200px"}),
-
-        html.Div([
-            html.Label("Testing period"),
-            dcc.Dropdown(
-                id="period-filter",
-                options=[{"label": x, "value": x} for x in periods],
-                value="All",
-                clearable=False
-            )
-        ], style={"flex": "1", "minWidth": "200px"})
-    ], style={
-        "display": "flex",
-        "gap": "15px",
-        "flexWrap": "wrap",
+def card_style():
+    return {
         "backgroundColor": COLORS["card"],
         "padding": "20px",
-        "borderRadius": "12px",
-        "marginBottom": "25px"
-    }),
+        "borderRadius": "10px",
+        "boxShadow": "0 2px 8px rgba(0,0,0,0.05)",
+        "border": f"1px solid {COLORS['border']}"
+    }
 
-    html.Div([
-        card("Total observations", "total-tests"),
-        card("Average download speed", "avg-download"),
-        card("Average upload speed", "avg-upload"),
-        card("Average loaded latency", "avg-latency")
-    ], style={
-        "display": "flex",
-        "gap": "15px",
-        "flexWrap": "wrap",
-        "marginBottom": "25px"
-    }),
 
-    html.H2("Internet Performance Analysis", style={
-        "color": COLORS["primary"]
-    }),
-
-    html.Div([
-        chart_card("Average Download Speed by Location", "location-chart"),
-        chart_card("Average Download Speed by Network", "network-chart")
-    ], style={
-        "display": "flex",
-        "gap": "20px",
-        "flexWrap": "wrap",
-        "marginBottom": "20px"
-    }),
-
-    html.Div([
-        chart_card("Average Upload Speed by Network", "upload-chart"),
-        chart_card("Average Loaded Latency by Testing Period", "latency-chart")
-    ], style={
-        "display": "flex",
-        "gap": "20px",
-        "flexWrap": "wrap",
-        "marginBottom": "25px"
-    }),
-
-    html.Div([
-        html.H2("Research Findings", style={
-            "color": COLORS["primary"]
-        }),
-        html.Div(id="findings", style={
-            "backgroundColor": COLORS["card"],
-            "padding": "22px",
-            "borderRadius": "12px",
-            "lineHeight": "1.8"
-        })
-    ]),
-
-    html.P(
-        "Source: Group 5 campus internet speed-test observations. "
-        "Results reflect the selected dataset and filters.",
-        style={
-            "textAlign": "center",
-            "color": "#667085",
-            "fontSize": "12px",
-            "marginTop": "30px"
-        }
+def kpi_card(title, value_id):
+    return html.Div(
+        [
+            html.P(
+                title,
+                style={
+                    "color": COLORS["secondary"],
+                    "fontSize": "14px",
+                    "marginBottom": "10px"
+                }
+            ),
+            html.H2(
+                id=value_id,
+                children="--",
+                style={
+                    "color": COLORS["primary"],
+                    "fontSize": "28px",
+                    "margin": "0"
+                }
+            )
+        ],
+        style=card_style()
     )
-], style={
-    "backgroundColor": COLORS["background"],
-    "padding": "30px",
-    "fontFamily": "Arial, sans-serif",
-    "color": COLORS["text"],
-    "minHeight": "100vh"
-})
 
+
+def chart_card(title, graph_id):
+    return html.Div(
+        [
+            html.H3(
+                title,
+                style={
+                    "fontSize": "17px",
+                    "marginBottom": "15px",
+                    "color": COLORS["text"]
+                }
+            ),
+            dcc.Graph(
+                id=graph_id,
+                config={"displayModeBar": False}
+            )
+        ],
+        style=card_style()
+    )
+
+
+# =====================================================
+# 7. DASHBOARD LAYOUT
+# =====================================================
+
+app.layout = html.Div(
+    [
+
+        # Header
+        html.Div(
+            [
+                html.H1(
+                    "Veritas University Campus Internet Quality",
+                    style={
+                        "color": "#ffffff",
+                        "fontSize": "27px",
+                        "marginBottom": "8px"
+                    }
+                ),
+
+                html.P(
+                    "Analysis of internet performance across "
+                    "campus locations, networks and testing periods.",
+                    style={
+                        "color": "#dbeafe",
+                        "fontSize": "14px"
+                    }
+                )
+            ],
+            style={
+                "backgroundColor": COLORS["primary"],
+                "padding": "30px",
+                "borderRadius": "10px",
+                "marginBottom": "25px"
+            }
+        ),
+
+        # Filters
+        html.Div(
+            [
+                html.H3(
+                    "Dashboard Filters",
+                    style={"marginTop": "0"}
+                ),
+
+                html.Div(
+                    [
+                        html.Div(
+                            [
+                                html.Label("Campus Location"),
+                                dcc.Dropdown(
+                                    id="location-filter",
+                                    options=location_options,
+                                    value="All",
+                                    clearable=False
+                                )
+                            ],
+                            style={"flex": "1"}
+                        ),
+
+                        html.Div(
+                            [
+                                html.Label("Network Provider"),
+                                dcc.Dropdown(
+                                    id="network-filter",
+                                    options=network_options,
+                                    value="All",
+                                    clearable=False
+                                )
+                            ],
+                            style={"flex": "1"}
+                        ),
+
+                        html.Div(
+                            [
+                                html.Label("Testing Period"),
+                                dcc.Dropdown(
+                                    id="period-filter",
+                                    options=period_options,
+                                    value="All",
+                                    clearable=False
+                                )
+                            ],
+                            style={"flex": "1"}
+                        )
+                    ],
+                    style={
+                        "display": "flex",
+                        "gap": "20px",
+                        "flexWrap": "wrap"
+                    }
+                )
+            ],
+            style={
+                **card_style(),
+                "marginBottom": "25px"
+            }
+        ),
+
+        # KPI Cards
+        html.Div(
+            [
+                kpi_card("Total Observations", "total-observations"),
+                kpi_card("Average Download Speed", "avg-download"),
+                kpi_card("Average Upload Speed", "avg-upload"),
+                kpi_card("Average Loaded Latency", "avg-latency")
+            ],
+            style={
+                "display": "grid",
+                "gridTemplateColumns": "repeat(auto-fit, minmax(200px, 1fr))",
+                "gap": "18px",
+                "marginBottom": "25px"
+            }
+        ),
+
+        # Charts - Row 1
+        html.Div(
+            [
+                chart_card(
+                    "Average Download Speed by Location",
+                    "download-location-chart"
+                ),
+
+                chart_card(
+                    "Average Download Speed by Network",
+                    "download-network-chart"
+                )
+            ],
+            style={
+                "display": "grid",
+                "gridTemplateColumns": "repeat(auto-fit, minmax(320px, 1fr))",
+                "gap": "20px",
+                "marginBottom": "20px"
+            }
+        ),
+
+        # Charts - Row 2
+        html.Div(
+            [
+                chart_card(
+                    "Average Upload Speed by Network",
+                    "upload-network-chart"
+                ),
+
+                chart_card(
+                    "Average Loaded Latency by Testing Period",
+                    "latency-period-chart"
+                )
+            ],
+            style={
+                "display": "grid",
+                "gridTemplateColumns": "repeat(auto-fit, minmax(320px, 1fr))",
+                "gap": "20px",
+                "marginBottom": "25px"
+            }
+        ),
+
+        # Findings
+        html.Div(
+            [
+                html.H2(
+                    "Key Findings",
+                    style={
+                        "color": COLORS["primary"],
+                        "marginTop": "0"
+                    }
+                ),
+
+                html.Div(
+                    id="key-findings",
+                    children="Loading findings..."
+                )
+            ],
+            style=card_style()
+        ),
+
+        # Footer
+        html.Div(
+            [
+                html.P(
+                    "SEN 381 | Veritas University | Group 5",
+                    style={
+                        "textAlign": "center",
+                        "color": COLORS["secondary"],
+                        "fontSize": "13px",
+                        "marginTop": "25px"
+                    }
+                )
+            ]
+        )
+
+    ],
+    style={
+        "backgroundColor": COLORS["background"],
+        "minHeight": "100vh",
+        "padding": "25px",
+        "fontFamily": "Arial, sans-serif",
+        "color": COLORS["text"]
+    }
+)
+
+
+# =====================================================
+# 8. DASHBOARD CALLBACK
+# =====================================================
 
 @app.callback(
-    Output("total-tests", "children"),
-    Output("avg-download", "children"),
-    Output("avg-upload", "children"),
-    Output("avg-latency", "children"),
-    Output("location-chart", "figure"),
-    Output("network-chart", "figure"),
-    Output("upload-chart", "figure"),
-    Output("latency-chart", "figure"),
-    Output("findings", "children"),
-    Input("location-filter", "value"),
-    Input("network-filter", "value"),
-    Input("period-filter", "value")
+    [
+        Output("total-observations", "children"),
+        Output("avg-download", "children"),
+        Output("avg-upload", "children"),
+        Output("avg-latency", "children"),
+
+        Output("download-location-chart", "figure"),
+        Output("download-network-chart", "figure"),
+        Output("upload-network-chart", "figure"),
+        Output("latency-period-chart", "figure"),
+
+        Output("key-findings", "children")
+    ],
+
+    [
+        Input("location-filter", "value"),
+        Input("network-filter", "value"),
+        Input("period-filter", "value")
+    ]
 )
-def update_dashboard(selected_location, selected_network, selected_period):
 
-    filtered = df.copy()
+def update_dashboard(location, network, period):
 
-    if selected_location != "All":
-        filtered = filtered[filtered["Location"] == selected_location]
+    filtered_df = df.copy()
 
-    if selected_network != "All":
-        filtered = filtered[filtered["Network"] == selected_network]
+    # Apply location filter
+    if location != "All":
+        filtered_df = filtered_df[
+            filtered_df["Location"] == location
+        ]
 
-    if selected_period != "All":
-        filtered = filtered[filtered["Period"] == selected_period]
+    # Apply network filter
+    if network != "All":
+        filtered_df = filtered_df[
+            filtered_df["Network"] == network
+        ]
 
-    if filtered.empty:
-        empty_figure = px.bar(title="No data available for this selection")
+    # Apply testing period filter
+    if period != "All":
+        filtered_df = filtered_df[
+            filtered_df["Period"] == period
+        ]
+
+    if filtered_df.empty:
+
+        empty_figure = {
+            "data": [],
+            "layout": {
+                "title": "No data available for this selection",
+                "template": "plotly_white"
+            }
+        }
+
         return (
-            "0", "N/A", "N/A", "N/A",
-            empty_figure, empty_figure, empty_figure, empty_figure,
+            "0",
+            "N/A",
+            "N/A",
+            "N/A",
+            empty_figure,
+            empty_figure,
+            empty_figure,
+            empty_figure,
             html.P("No observations match the selected filters.")
         )
 
-    avg_download = filtered["Download_Speed_Mbps"].mean()
-    avg_upload = filtered["Upload_Speed_Mbps"].mean()
-    avg_latency = filtered["Loaded_Latency_ms"].mean()
+    # =================================================
+    # KPI CALCULATIONS
+    # =================================================
+
+    total_observations = len(filtered_df)
+
+    avg_download = filtered_df[
+        "Download_Speed_Mbps"
+    ].mean()
+
+    avg_upload = filtered_df[
+        "Upload_Speed_Mbps"
+    ].mean()
+
+    avg_latency = filtered_df[
+        "Loaded_Latency_ms"
+    ].mean()
+
+    # =================================================
+    # CHART 1: DOWNLOAD SPEED BY LOCATION
+    # =================================================
 
     location_data = (
-        filtered.groupby("Location", as_index=False)
+        filtered_df.groupby("Location", as_index=False)
         ["Download_Speed_Mbps"].mean()
-        .sort_values("Download_Speed_Mbps", ascending=True)
+        .sort_values("Download_Speed_Mbps", ascending=False)
     )
 
-    network_data = (
-        filtered.groupby("Network", as_index=False)
-        ["Download_Speed_Mbps"].mean()
-        .sort_values("Download_Speed_Mbps", ascending=True)
-    )
-
-    upload_data = (
-        filtered.groupby("Network", as_index=False)
-        ["Upload_Speed_Mbps"].mean()
-    )
-
-    latency_data = (
-        filtered.groupby("Period", as_index=False)
-        ["Loaded_Latency_ms"].mean()
-    )
-
-    location_fig = px.bar(
+    fig_location = px.bar(
         location_data,
-        x="Download_Speed_Mbps",
-        y="Location",
-        orientation="h",
+        x="Location",
+        y="Download_Speed_Mbps",
+        color="Download_Speed_Mbps",
         labels={
-            "Download_Speed_Mbps": "Download speed (Mbps)",
-            "Location": "Campus location"
-        }
+            "Location": "Campus Location",
+            "Download_Speed_Mbps": "Download Speed (Mbps)"
+        },
+        template="plotly_white"
     )
 
-    network_fig = px.bar(
-        network_data,
+    fig_location.update_layout(
+        coloraxis_showscale=False,
+        margin=dict(l=20, r=20, t=30, b=50)
+    )
+
+    # =================================================
+    # CHART 2: DOWNLOAD SPEED BY NETWORK
+    # =================================================
+
+    network_download = (
+        filtered_df.groupby("Network", as_index=False)
+        ["Download_Speed_Mbps"].mean()
+        .sort_values("Download_Speed_Mbps", ascending=False)
+    )
+
+    fig_network = px.bar(
+        network_download,
         x="Network",
         y="Download_Speed_Mbps",
         color="Network",
         labels={
-            "Network": "Mobile network",
-            "Download_Speed_Mbps": "Download speed (Mbps)"
-        }
+            "Network": "Network Provider",
+            "Download_Speed_Mbps": "Download Speed (Mbps)"
+        },
+        template="plotly_white"
     )
 
-    upload_fig = px.bar(
-        upload_data,
+    fig_network.update_layout(
+        margin=dict(l=20, r=20, t=30, b=30)
+    )
+
+    # =================================================
+    # CHART 3: UPLOAD SPEED BY NETWORK
+    # =================================================
+
+    network_upload = (
+        filtered_df.groupby("Network", as_index=False)
+        ["Upload_Speed_Mbps"].mean()
+        .sort_values("Upload_Speed_Mbps", ascending=False)
+    )
+
+    fig_upload = px.bar(
+        network_upload,
         x="Network",
         y="Upload_Speed_Mbps",
         color="Network",
         labels={
-            "Network": "Mobile network",
-            "Upload_Speed_Mbps": "Upload speed (Mbps)"
-        }
+            "Network": "Network Provider",
+            "Upload_Speed_Mbps": "Upload Speed (Mbps)"
+        },
+        template="plotly_white"
     )
 
-    latency_fig = px.bar(
-        latency_data,
+    fig_upload.update_layout(
+        margin=dict(l=20, r=20, t=30, b=30)
+    )
+
+    # =================================================
+    # CHART 4: LOADED LATENCY BY TESTING PERIOD
+    # =================================================
+
+    period_data = (
+        filtered_df.groupby("Period", as_index=False)
+        ["Loaded_Latency_ms"].mean()
+    )
+
+    fig_latency = px.bar(
+        period_data,
         x="Period",
         y="Loaded_Latency_ms",
-        color="Period",
+        color="Loaded_Latency_ms",
         labels={
-            "Period": "Testing period",
-            "Loaded_Latency_ms": "Loaded latency (ms)"
+            "Period": "Testing Period",
+            "Loaded_Latency_ms": "Loaded Latency (ms)"
+        },
+        template="plotly_white"
+    )
+
+    fig_latency.update_layout(
+        coloraxis_showscale=False,
+        margin=dict(l=20, r=20, t=30, b=30)
+    )
+
+    # =================================================
+    # KEY FINDINGS
+    # =================================================
+
+    best_location = (
+        filtered_df.groupby("Location")
+        ["Download_Speed_Mbps"].mean()
+        .idxmax()
+    )
+
+    best_location_speed = (
+        filtered_df.groupby("Location")
+        ["Download_Speed_Mbps"].mean().max()
+    )
+
+    best_network = (
+        filtered_df.groupby("Network")
+        ["Download_Speed_Mbps"].mean()
+        .idxmax()
+    )
+
+    best_network_speed = (
+        filtered_df.groupby("Network")
+        ["Download_Speed_Mbps"].mean().max()
+    )
+
+    lowest_latency_period = (
+        filtered_df.groupby("Period")
+        ["Loaded_Latency_ms"].mean()
+        .idxmin()
+    )
+
+    lowest_period_latency = (
+        filtered_df.groupby("Period")
+        ["Loaded_Latency_ms"].mean().min()
+    )
+
+    below_5 = (
+        filtered_df["Download_Speed_Mbps"] < 5
+    ).sum()
+
+    below_5_percentage = (
+        (below_5 / total_observations) * 100
+    )
+
+    findings = html.Ul(
+        [
+            html.Li(
+                f"The average download speed for the selected data "
+                f"was {avg_download:.2f} Mbps."
+            ),
+
+            html.Li(
+                f"{best_location} recorded the highest average "
+                f"download speed by location at "
+                f"{best_location_speed:.2f} Mbps."
+            ),
+
+            html.Li(
+                f"{best_network} recorded the highest average "
+                f"download speed by network at "
+                f"{best_network_speed:.2f} Mbps."
+            ),
+
+            html.Li(
+                f"{lowest_latency_period} recorded the lowest "
+                f"average loaded latency at "
+                f"{lowest_period_latency:.2f} ms."
+            ),
+
+            html.Li(
+                f"{below_5} observations ({below_5_percentage:.1f}%) "
+                f"recorded download speeds below 5 Mbps."
+            )
+        ],
+        style={
+            "lineHeight": "2",
+            "paddingLeft": "25px"
         }
     )
 
-    for figure in [location_fig, network_fig, upload_fig, latency_fig]:
-        figure.update_layout(
-            template="plotly_white",
-            margin=dict(l=20, r=20, t=35, b=30),
-            showlegend=False
-        )
-
-    below_threshold = (
-        filtered["Download_Speed_Mbps"] < 5
-    ).sum()
-
-    percentage_below = below_threshold / len(filtered) * 100
-
-    best_location = location_data.iloc[-1]
-    best_network = network_data.iloc[-1]
-    best_period = latency_data.loc[
-        latency_data["Loaded_Latency_ms"].idxmin()
-    ]
-
-    findings = html.Ul([
-        html.Li(
-            f"The average download speed in the selected observations "
-            f"was {avg_download:.2f} Mbps."
-        ),
-        html.Li(
-            f"{best_location['Location']} recorded the highest average "
-            f"download speed at {best_location['Download_Speed_Mbps']:.2f} Mbps."
-        ),
-        html.Li(
-            f"{best_network['Network']} recorded the highest average "
-            f"download speed at {best_network['Download_Speed_Mbps']:.2f} Mbps."
-        ),
-        html.Li(
-            f"{best_period['Period']} recorded the lowest average loaded "
-            f"latency at {best_period['Loaded_Latency_ms']:.2f} ms."
-        ),
-        html.Li(
-            f"{below_threshold} of {len(filtered)} tests "
-            f"({percentage_below:.2f}%) recorded download speeds below 5 Mbps."
-        )
-    ])
+    # =================================================
+    # RETURN UPDATED DASHBOARD VALUES
+    # =================================================
 
     return (
-        f"{len(filtered):,}",
+        f"{total_observations:,}",
         f"{avg_download:.2f} Mbps",
         f"{avg_upload:.2f} Mbps",
         f"{avg_latency:.2f} ms",
-        location_fig,
-        network_fig,
-        upload_fig,
-        latency_fig,
+
+        fig_location,
+        fig_network,
+        fig_upload,
+        fig_latency,
+
         findings
     )
 
 
+# =====================================================
+# 9. RUN APPLICATION
+# =====================================================
+
 if __name__ == "__main__":
-    app.run(debug=True, host="127.0.0.1", port=8050)
+    port = int(os.environ.get("PORT", 8050))
+
+    app.run(
+        debug=False,
+        host="0.0.0.0",
+        port=port
+    )
